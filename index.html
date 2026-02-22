@@ -1,0 +1,950 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Evolution Frog 3D</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000;
+            font-family: 'M PLUS Rounded 1c', sans-serif;
+            user-select: none;
+            touch-action: none;
+        }
+        #root {
+            width: 100vw;
+            height: 100vh;
+        }
+        /* Tailwind custom classes if any */
+        .animate-pulse {
+            animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: .5; }
+        }
+    </style>
+    <!-- Babel for JSX transformation in the browser -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <!-- React and Three.js via ESM -->
+    <script type="importmap">
+    {
+      "imports": {
+        "three": "https://esm.sh/three@0.182.0",
+        "react": "https://esm.sh/react@19.2.4",
+        "react-dom/client": "https://esm.sh/react-dom@19.2.4/client"
+      }
+    }
+    </script>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel" data-type="module">
+        import React, { useState, useEffect, useRef, useCallback } from 'react';
+        import ReactDOM from 'react-dom/client';
+        import * as THREE from 'three';
+
+        // --- Constants ---
+        const POND_SIZE = 50;
+        const INITIAL_FISH_COUNT = 15;
+        const INITIAL_ENEMY_COUNT = 3;
+        const XP_PER_FISH = 25;
+        const XP_PER_ENEMY = 100;
+        const ENEMY_DAMAGE = 15;
+
+        const EVOLUTIONS = [
+          {
+            id: 'range',
+            name: '舌の射程 +30%',
+            description: 'より遠くの獲物を捕らえられるようになります',
+            effect: (s) => ({ ...s, tongueRange: s.tongueRange * 1.3 })
+          },
+          {
+            id: 'speed',
+            name: '移動速度 +20%',
+            description: 'スイスイ泳げるようになります',
+            effect: (s) => ({ ...s, moveSpeed: s.moveSpeed * 1.2 })
+          },
+          {
+            id: 'jump',
+            name: 'ジャンプ力UP',
+            description: '高く、遠くへ跳べるようになります',
+            effect: (s) => ({ ...s, jumpPower: s.jumpPower * 1.25 })
+          },
+          {
+            id: 'heal',
+            name: '超回復 (GREAT HEAL)',
+            description: '体力を50回復し、最大HPも10上昇します',
+            effect: (s) => ({ ...s, maxHp: s.maxHp + 10, hp: Math.min(s.hp + 50, s.maxHp + 10) })
+          },
+          {
+            id: 'invincible_skill',
+            name: '神の加護 (ACTIVE)',
+            description: '一定時間、敵からのあらゆるダメージを無効化します',
+            effect: (s) => ({ ...s, activeSkill: 'INVINCIBLE', skillCooldown: 12 })
+          },
+          {
+            id: 'nitro_skill',
+            name: 'ニトロダッシュ (ACTIVE)',
+            description: '一時的に超高速移動が可能になります',
+            effect: (s) => ({ ...s, activeSkill: 'NITRO', skillCooldown: 8 })
+          },
+          {
+            id: 'cooldown',
+            name: '消化速度UP',
+            description: '舌を出す間隔が短くなります',
+            effect: (s) => ({ ...s, tongueCooldown: s.tongueCooldown * 0.8 })
+          }
+        ];
+
+        // --- Joystick Component ---
+        const Joystick = ({ onMove }) => {
+          const [active, setActive] = useState(false);
+          const [pos, setPos] = useState({ x: 0, y: 0 });
+          const containerRef = useRef(null);
+
+          const handleStart = (e) => {
+            setActive(true);
+          };
+
+          const handleMove = useCallback((e) => {
+            if (!active || !containerRef.current) return;
+
+            const rect = containerRef.current.getBoundingClientRect();
+            const centerX = rect.left + rect.width / 2;
+            const centerY = rect.top + rect.height / 2;
+
+            const clientX = 'touches' in e ? e.touches[0].clientX : e.clientX;
+            const clientY = 'touches' in e ? e.touches[0].clientY : e.clientY;
+
+            const dx = clientX - centerX;
+            const dy = clientY - centerY;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+            const maxDist = rect.width / 2;
+
+            const limitedDist = Math.min(dist, maxDist);
+            const angle = Math.atan2(dy, dx);
+
+            const x = Math.cos(angle) * (limitedDist / maxDist);
+            const y = Math.sin(angle) * (limitedDist / maxDist);
+
+            setPos({ x: Math.cos(angle) * limitedDist, y: Math.sin(angle) * limitedDist });
+            onMove({ x, y: -y }); // Flip Y for game coordinates
+          }, [active, onMove]);
+
+          const handleEnd = useCallback(() => {
+            setActive(false);
+            setPos({ x: 0, y: 0 });
+            onMove({ x: 0, y: 0 });
+          }, [onMove]);
+
+          useEffect(() => {
+            if (active) {
+              window.addEventListener('mousemove', handleMove);
+              window.addEventListener('mouseup', handleEnd);
+              window.addEventListener('touchmove', handleMove);
+              window.addEventListener('touchend', handleEnd);
+            }
+            return () => {
+              window.removeEventListener('mousemove', handleMove);
+              window.removeEventListener('mouseup', handleEnd);
+              window.removeEventListener('touchmove', handleMove);
+              window.removeEventListener('touchend', handleEnd);
+            };
+          }, [active, handleMove, handleEnd]);
+
+          return (
+            <div 
+              ref={containerRef}
+              onMouseDown={handleStart}
+              onTouchStart={handleStart}
+              className="w-32 h-32 bg-white/20 rounded-full border-2 border-white/30 flex items-center justify-center backdrop-blur-sm"
+            >
+              <div 
+                className="w-12 h-12 bg-white/80 rounded-full shadow-lg transition-transform"
+                style={{ transform: `translate(${pos.x}px, ${pos.y}px)` }}
+              />
+            </div>
+          );
+        };
+
+        // --- Procedural Sound Manager ---
+        const createSoundManager = () => {
+          const ctx = new (window.AudioContext || window.webkitAudioContext)();
+
+          const playJump = () => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(150, ctx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(600, ctx.currentTime + 0.1);
+            gain.gain.setValueAtTime(0.3, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.3);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.3);
+          };
+
+          const playEat = () => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(400, ctx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(1200, ctx.currentTime + 0.05);
+            gain.gain.setValueAtTime(0.2, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.1);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.1);
+          };
+
+          const playHit = () => {
+            const bufferSize = ctx.sampleRate * 0.1;
+            const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+            const data = buffer.getChannelData(0);
+            for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+            const noise = ctx.createBufferSource();
+            noise.buffer = buffer;
+            const filter = ctx.createBiquadFilter();
+            filter.type = 'lowpass';
+            filter.frequency.setValueAtTime(400, ctx.currentTime);
+            const gain = ctx.createGain();
+            gain.gain.setValueAtTime(0.5, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.1);
+            noise.connect(filter);
+            filter.connect(gain);
+            gain.connect(ctx.destination);
+            noise.start();
+          };
+
+          const playTongue = () => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'square';
+            osc.frequency.setValueAtTime(800, ctx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(200, ctx.currentTime + 0.05);
+            gain.gain.setValueAtTime(0.1, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.05);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.05);
+          };
+
+          const playLevelUp = () => {
+            const notes = [523.25, 659.25, 783.99, 1046.50];
+            notes.forEach((freq, i) => {
+              const osc = ctx.createOscillator();
+              const gain = ctx.createGain();
+              osc.type = 'sine';
+              osc.frequency.setValueAtTime(freq, ctx.currentTime + i * 0.1);
+              gain.gain.setValueAtTime(0, ctx.currentTime);
+              gain.gain.linearRampToValueAtTime(0.2, ctx.currentTime + i * 0.1 + 0.05);
+              gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + i * 0.1 + 0.4);
+              osc.connect(gain);
+              gain.connect(ctx.destination);
+              osc.start(ctx.currentTime + i * 0.1);
+              osc.stop(ctx.currentTime + i * 0.1 + 0.5);
+            });
+          };
+
+          const playSkill = () => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(200, ctx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(1000, ctx.currentTime + 0.5);
+            gain.gain.setValueAtTime(0.2, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.6);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.6);
+          };
+
+          const playGameOver = () => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(300, ctx.currentTime);
+            osc.frequency.linearRampToValueAtTime(50, ctx.currentTime + 1);
+            gain.gain.setValueAtTime(0.3, ctx.currentTime);
+            gain.gain.linearRampToValueAtTime(0.01, ctx.currentTime + 1.2);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 1.2);
+          };
+
+          return { ctx, playJump, playEat, playHit, playTongue, playLevelUp, playSkill, playGameOver };
+        };
+
+        // --- Main App Component ---
+        const App = () => {
+          // --- Game State ---
+          const [status, setStatus] = useState('START');
+          const [cameraAngle, setCameraAngle] = useState(0); 
+          const [stats, setStats] = useState({
+            hp: 100, maxHp: 100, xp: 0, maxXp: 100, level: 1, moveSpeed: 4.5, jumpPower: 15,
+            tongueRange: 10, tongueCooldown: 0.8, isSplitTongue: false, canDash: false,
+            activeSkill: 'NONE', skillCooldown: 10, lastSkillTime: 0,
+          });
+          const [evolutionPool, setEvolutionPool] = useState([]);
+          const [skillProgress, setSkillProgress] = useState(1);
+
+          // --- Refs ---
+          const mountRef = useRef(null);
+          const sceneRef = useRef(null);
+          const cameraRef = useRef(null);
+          const rendererRef = useRef(null);
+          const frogRef = useRef(null);
+          const frogMouthRef = useRef(null);
+          const tongueRef = useRef(null);
+          const skillEffectRef = useRef(null);
+          const fishRef = useRef([]);
+          const enemiesRef = useRef([]);
+          const soundMgr = useRef(null);
+          
+          const inputDir = useRef({ x: 0, y: 0 });
+          const isJumping = useRef(false);
+          const verticalVelocity = useRef(0);
+          const lastTongueTime = useRef(0);
+          const frameId = useRef(0);
+          const isTongueExtending = useRef(false);
+          const activeSkillDuration = useRef(0);
+
+          // --- Rotation Handlers ---
+          const isDragging = useRef(false);
+          const lastX = useRef(0);
+          const rotationSensitivity = 0.5;
+
+          const onPointerDown = (e) => {
+            isDragging.current = true;
+            lastX.current = e.clientX;
+          };
+
+          const onPointerMove = (e) => {
+            if (!isDragging.current) return;
+            const deltaX = e.clientX - lastX.current;
+            setCameraAngle(prev => (prev - deltaX * rotationSensitivity) % 360);
+            lastX.current = e.clientX;
+          };
+
+          const onPointerUp = () => {
+            isDragging.current = false;
+          };
+
+          // --- Model Generators ---
+          const createDetailedFrog = () => {
+            const group = new THREE.Group();
+            const greenMat = new THREE.MeshPhongMaterial({ color: 0x4CAF50, shininess: 40 });
+            const bellyMat = new THREE.MeshPhongMaterial({ color: 0xDCEDC8 });
+            const whiteMat = new THREE.MeshPhongMaterial({ color: 0xFFFFFF });
+            const blackMat = new THREE.MeshPhongMaterial({ color: 0x000000 });
+
+            const bodyGroup = new THREE.Group();
+            const bodyGeo = new THREE.SphereGeometry(0.7, 24, 16);
+            bodyGeo.scale(1, 0.7, 1.2);
+            const body = new THREE.Mesh(bodyGeo, greenMat);
+            body.castShadow = true;
+            bodyGroup.add(body);
+
+            const bellyGeo = new THREE.SphereGeometry(0.5, 16, 12);
+            bellyGeo.scale(1.1, 0.4, 1.1);
+            const belly = new THREE.Mesh(bellyGeo, bellyMat);
+            belly.position.set(0, -0.3, 0);
+            body.add(belly);
+            group.add(bodyGroup);
+
+            const headGeo = new THREE.SphereGeometry(0.5, 24, 16);
+            headGeo.scale(1.1, 0.8, 1);
+            const head = new THREE.Mesh(headGeo, greenMat);
+            head.position.set(0, 0.35, 0.7);
+            group.add(head);
+
+            const mouthMarker = new THREE.Object3D();
+            mouthMarker.position.set(0, -0.15, 0.55);
+            head.add(mouthMarker);
+            frogMouthRef.current = mouthMarker;
+
+            const makeEye = (side) => {
+                const socket = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 12), greenMat);
+                socket.position.set(0.32 * side, 0.35, 0.2);
+                const white = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 12), whiteMat);
+                white.position.set(0, 0.05, 0.08);
+                const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), blackMat);
+                pupil.position.set(0, 0, 0.12);
+                white.add(pupil);
+                socket.add(white);
+                return socket;
+            };
+            head.add(makeEye(1));
+            head.add(makeEye(-1));
+
+            const makeLeg = (isBack, side) => {
+                const legGroup = new THREE.Group();
+                const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.4, 4, 8), greenMat);
+                legGroup.add(thigh);
+                const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.12, 0.4, 4, 8), greenMat);
+                shin.position.set(0, -0.3, isBack ? -0.2 : 0);
+                shin.rotation.x = isBack ? Math.PI / 4 : -Math.PI / 6;
+                thigh.add(shin);
+                if (isBack) {
+                    legGroup.position.set(0.6 * side, -0.1, -0.4);
+                    legGroup.rotation.z = side * Math.PI / 3;
+                } else {
+                    legGroup.position.set(0.5 * side, -0.2, 0.5);
+                    legGroup.rotation.z = side * Math.PI / 8;
+                }
+                return legGroup;
+            };
+            group.add(makeLeg(true, 1));
+            group.add(makeLeg(true, -1));
+            group.add(makeLeg(false, 1));
+            group.add(makeLeg(false, -1));
+
+            return group;
+          };
+
+          const createCuteEnemy = () => {
+            const group = new THREE.Group();
+            const pinkMat = new THREE.MeshPhongMaterial({ color: 0xff80ab, shininess: 60 });
+            const blushMat = new THREE.MeshPhongMaterial({ color: 0xff4081, transparent: true, opacity: 0.7 });
+            const whiteMat = new THREE.MeshPhongMaterial({ color: 0xffffff });
+            const blackMat = new THREE.MeshPhongMaterial({ color: 0x212121 });
+
+            const body = new THREE.Mesh(new THREE.SphereGeometry(0.7, 24, 24), pinkMat);
+            body.castShadow = true;
+            group.add(body);
+
+            const makeEye = (side) => {
+                const eyeGroup = new THREE.Group();
+                const eye = new THREE.Mesh(new THREE.SphereGeometry(0.18, 16, 16), blackMat);
+                eyeGroup.add(eye);
+                const sparkle = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), whiteMat);
+                sparkle.position.set(0.08, 0.08, 0.12);
+                eye.add(sparkle);
+                eyeGroup.position.set(0.35 * side, 0.15, 0.55);
+                return eyeGroup;
+            };
+            body.add(makeEye(1));
+            body.add(makeEye(-1));
+
+            const gillGeo = new THREE.CapsuleGeometry(0.06, 0.25, 4, 8);
+            const gillL = new THREE.Mesh(gillGeo, blushMat);
+            gillL.position.set(-0.7, 0.1, 0);
+            gillL.rotation.z = Math.PI / 2;
+            body.add(gillL);
+            const gillR = new THREE.Mesh(gillGeo, blushMat);
+            gillR.position.set(0.7, 0.1, 0);
+            gillR.rotation.z = -Math.PI / 2;
+            body.add(gillR);
+
+            const mouthGeo = new THREE.TorusGeometry(0.08, 0.02, 8, 12, Math.PI);
+            const mouth = new THREE.Mesh(mouthGeo, blackMat);
+            mouth.position.set(0, -0.15, 0.65);
+            mouth.rotation.x = Math.PI; 
+            body.add(mouth);
+
+            return { 
+              group, 
+              segments: [body, gillL, gillR], 
+              hp: 50, 
+              type: 'PREDATOR', 
+              speedMult: 0.7 + Math.random() * 0.6,
+              randomOffset: Math.random() * Math.PI * 2
+            };
+          };
+
+          const createDetailedFish = () => {
+            const group = new THREE.Group();
+            const bodyColor = new THREE.Color().setHSL(Math.random(), 0.8, 0.6);
+            const bodyMat = new THREE.MeshPhongMaterial({ color: bodyColor, shininess: 100 });
+            const bodyGeo = new THREE.SphereGeometry(0.35, 16, 12);
+            bodyGeo.scale(1, 0.6, 1.8);
+            const body = new THREE.Mesh(bodyGeo, bodyMat);
+            body.castShadow = true;
+            group.add(body);
+            const tailGroup = new THREE.Group();
+            const tail = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.5, 0.5), bodyMat);
+            tail.position.set(0, 0, -0.25);
+            tailGroup.add(tail);
+            tailGroup.position.set(0, 0, -0.5);
+            body.add(tailGroup);
+            return { group, tail: tail };
+          };
+
+          const getRandomPondPosition = (minDistFromPlayer = 0) => {
+            let attempts = 0;
+            while (attempts < 20) {
+              const r = Math.random() * (POND_SIZE - 5);
+              const theta = Math.random() * Math.PI * 2;
+              const x = Math.cos(theta) * r;
+              const z = Math.sin(theta) * r;
+              const pos = new THREE.Vector3(x, 1.8, z);
+              if (frogRef.current && pos.distanceTo(frogRef.current.position) < minDistFromPlayer) {
+                attempts++;
+                continue;
+              }
+              return pos;
+            }
+            return new THREE.Vector3(POND_SIZE * 0.5, 1.8, POND_SIZE * 0.5);
+          };
+
+          const spawnFish = () => {
+            if (!sceneRef.current) return;
+            const fish = createDetailedFish();
+            const pos = getRandomPondPosition();
+            fish.group.position.copy(pos).y = 1.2;
+            sceneRef.current.add(fish.group);
+            fishRef.current.push(fish);
+          };
+
+          const spawnEnemy = () => {
+            if (!sceneRef.current) return;
+            const enemy = createCuteEnemy();
+            const pos = getRandomPondPosition(12);
+            enemy.group.position.copy(pos);
+            sceneRef.current.add(enemy.group);
+            enemiesRef.current.push(enemy);
+          };
+
+          const startGame = () => {
+            if (!soundMgr.current) soundMgr.current = createSoundManager();
+            soundMgr.current.ctx.resume();
+            setStatus('PLAYING');
+          };
+
+          const resetGame = () => {
+            setStats({
+              hp: 100, maxHp: 100, xp: 0, maxXp: 100, level: 1, moveSpeed: 4.5, jumpPower: 15,
+              tongueRange: 10, tongueCooldown: 0.8, isSplitTongue: false, canDash: false,
+              activeSkill: 'NONE', skillCooldown: 10, lastSkillTime: 0,
+            });
+            setSkillProgress(1);
+            isJumping.current = false;
+            verticalVelocity.current = 0;
+            isTongueExtending.current = false;
+            inputDir.current = { x: 0, y: 0 };
+            lastTongueTime.current = 0;
+            activeSkillDuration.current = 0;
+            if (sceneRef.current) {
+              fishRef.current.forEach(f => sceneRef.current?.remove(f.group));
+              enemiesRef.current.forEach(e => sceneRef.current?.remove(e.group));
+              fishRef.current = [];
+              enemiesRef.current = [];
+              if (frogRef.current) {
+                frogRef.current.position.set(0, 1.8, 0);
+                frogRef.current.rotation.set(0, 0, 0);
+              }
+              for (let i = 0; i < INITIAL_FISH_COUNT; i++) spawnFish();
+              for (let i = 0; i < INITIAL_ENEMY_COUNT; i++) spawnEnemy();
+            }
+            setStatus('START');
+          };
+
+          useEffect(() => {
+            if (!mountRef.current) return;
+            const scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x87ceeb);
+            scene.fog = new THREE.Fog(0x87ceeb, 20, 200);
+            sceneRef.current = scene;
+
+            const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            cameraRef.current = camera;
+
+            const renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            mountRef.current.appendChild(renderer.domElement);
+            rendererRef.current = renderer;
+
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.8);
+            scene.add(ambientLight);
+            const sunLight = new THREE.DirectionalLight(0xffffff, 1.2);
+            sunLight.position.set(30, 60, 30);
+            sunLight.castShadow = true;
+            scene.add(sunLight);
+
+            const ground = new THREE.Mesh(new THREE.PlaneGeometry(POND_SIZE * 4, POND_SIZE * 4), new THREE.MeshPhongMaterial({ color: 0x2E7D32 }));
+            ground.rotation.x = -Math.PI / 2;
+            ground.receiveShadow = true;
+            scene.add(ground);
+
+            const water = new THREE.Mesh(new THREE.PlaneGeometry(POND_SIZE * 4, POND_SIZE * 4), new THREE.MeshPhongMaterial({ color: 0x03A9F4, transparent: true, opacity: 0.6, shininess: 100 }));
+            water.rotation.x = -Math.PI / 2;
+            water.position.y = 1.5;
+            scene.add(water);
+
+            const frog = createDetailedFrog();
+            frog.position.y = 1.8;
+            scene.add(frog);
+            frogRef.current = frog;
+
+            const tGeo = new THREE.CapsuleGeometry(0.12, 1, 4, 8);
+            tGeo.rotateX(Math.PI / 2); tGeo.translate(0, 0, 0.5); 
+            const tMat = new THREE.MeshPhongMaterial({ color: 0xFF4081 });
+            const tongue = new THREE.Mesh(tGeo, tMat);
+            tongue.visible = false;
+            scene.add(tongue);
+            tongueRef.current = tongue;
+
+            const sGeo = new THREE.SphereGeometry(1.8, 32, 32);
+            const sMat = new THREE.MeshPhongMaterial({ 
+              color: 0xffd700, transparent: true, opacity: 0.3, emissive: 0xffaa00, emissiveIntensity: 1.0, side: THREE.DoubleSide
+            });
+            const sEffect = new THREE.Mesh(sGeo, sMat);
+            sEffect.visible = false;
+            scene.add(sEffect);
+            skillEffectRef.current = sEffect;
+
+            resetGame();
+
+            const handleResize = () => {
+              if (!cameraRef.current || !rendererRef.current) return;
+              cameraRef.current.aspect = window.innerWidth / window.innerHeight;
+              cameraRef.current.updateProjectionMatrix();
+              rendererRef.current.setSize(window.innerWidth, window.innerHeight);
+            };
+            window.addEventListener('resize', handleResize);
+            return () => {
+              window.removeEventListener('resize', handleResize);
+              rendererRef.current?.dispose();
+              cancelAnimationFrame(frameId.current);
+            };
+          }, []);
+
+          const handleTongue = () => {
+            const now = Date.now() / 1000;
+            if (status !== 'PLAYING' || isTongueExtending.current || now - lastTongueTime.current < stats.tongueCooldown) return;
+
+            soundMgr.current?.playTongue();
+            isTongueExtending.current = true;
+            lastTongueTime.current = now;
+
+            if (!frogRef.current || !frogMouthRef.current || !tongueRef.current) return;
+
+            const mouthPos = new THREE.Vector3();
+            frogMouthRef.current.getWorldPosition(mouthPos);
+
+            let nearest = null;
+            let minDist = stats.tongueRange;
+            let targetIdx = -1;
+            let targetType = null;
+
+            fishRef.current.forEach((f, idx) => {
+              const d = mouthPos.distanceTo(f.group.position);
+              if (d < minDist) { minDist = d; nearest = f; targetType = 'FISH'; targetIdx = idx; }
+            });
+            enemiesRef.current.forEach((e, idx) => {
+              const d = mouthPos.distanceTo(e.group.position);
+              if (d < minDist) { minDist = d; nearest = e; targetType = 'ENEMY'; targetIdx = idx; }
+            });
+
+            const tongue = tongueRef.current;
+            tongue.visible = true; tongue.position.copy(mouthPos);
+
+            if (nearest) {
+              tongue.lookAt(nearest.group.position);
+              tongue.scale.z = minDist; 
+              setTimeout(() => {
+                tongue.visible = false; isTongueExtending.current = false;
+                if (targetType === 'FISH') eatFish(targetIdx);
+                else if (targetType === 'ENEMY') hitEnemy(targetIdx);
+              }, 150);
+            } else {
+              const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(frogRef.current.quaternion);
+              const extendPos = mouthPos.clone().add(forward.multiplyScalar(stats.tongueRange));
+              tongue.lookAt(extendPos); tongue.scale.z = stats.tongueRange * 0.5;
+              setTimeout(() => {
+                tongue.visible = false; isTongueExtending.current = false;
+              }, 150);
+            }
+          };
+
+          const handleSkill = (e) => {
+            e.stopPropagation(); 
+            if (status !== 'PLAYING' || stats.activeSkill === 'NONE') return;
+            const now = Date.now() / 1000;
+            if (now - stats.lastSkillTime < stats.skillCooldown) return;
+            soundMgr.current?.playSkill();
+            setStats(prev => ({ ...prev, lastSkillTime: now }));
+            activeSkillDuration.current = stats.activeSkill === 'INVINCIBLE' ? 6 : 4;
+          };
+
+          const eatFish = (idx) => {
+            const f = fishRef.current[idx];
+            if (sceneRef.current && f) sceneRef.current.remove(f.group);
+            soundMgr.current?.playEat();
+            fishRef.current.splice(idx, 1);
+            setStats(prev => {
+              const newXp = prev.xp + XP_PER_FISH;
+              if (newXp >= prev.maxXp) { triggerLevelUp(); return { ...prev, xp: 0, maxXp: prev.maxXp + 50, level: prev.level + 1, hp: Math.min(prev.hp + 15, prev.maxHp) }; }
+              return { ...prev, xp: newXp };
+            });
+            setTimeout(() => spawnFish(), 2500);
+          };
+
+          const hitEnemy = (idx, damage = 40) => {
+            const e = enemiesRef.current[idx];
+            if (!e) return;
+            soundMgr.current?.playHit();
+            e.hp -= damage;
+            if (e.hp <= 0) {
+              if (sceneRef.current) sceneRef.current.remove(e.group);
+              enemiesRef.current.splice(idx, 1);
+              setStats(prev => ({ ...prev, xp: prev.xp + XP_PER_ENEMY }));
+              setTimeout(() => spawnEnemy(), 6000);
+            }
+          };
+
+          const triggerLevelUp = () => {
+            soundMgr.current?.playLevelUp();
+            setStatus('EVOLVING');
+            setEvolutionPool([...EVOLUTIONS].sort(() => 0.5 - Math.random()).slice(0, 3));
+          };
+
+          const animate = useCallback(() => {
+            if (status !== 'PLAYING') {
+              rendererRef.current?.render(sceneRef.current, cameraRef.current);
+              frameId.current = requestAnimationFrame(animate);
+              return;
+            }
+
+            const frog = frogRef.current;
+            if (!frog) return;
+
+            const now = Date.now() / 1000;
+            const progress = Math.min((now - stats.lastSkillTime) / stats.skillCooldown, 1);
+            setSkillProgress(progress);
+
+            const isInvincible = activeSkillDuration.current > 0 && stats.activeSkill === 'INVINCIBLE';
+            if (activeSkillDuration.current > 0) {
+              activeSkillDuration.current -= 0.016;
+              if (skillEffectRef.current) {
+                skillEffectRef.current.visible = isInvincible;
+                skillEffectRef.current.position.copy(frog.position).y += 0.5;
+                skillEffectRef.current.rotation.y += 0.08;
+                const s = 1.0 + Math.sin(Date.now() * 0.015) * 0.1;
+                skillEffectRef.current.scale.set(s, s, s);
+              }
+              if (isInvincible) {
+                frog.traverse(c => { if (c.isMesh) { c.material.emissive.set(0xffaa00); } });
+              }
+            } else {
+              if (skillEffectRef.current) skillEffectRef.current.visible = false;
+              frog.traverse(c => { if (c.isMesh) { c.material.emissive.set(0x000000); } });
+            }
+
+            const turnSpeed = 4.0;
+            frog.rotation.y -= inputDir.current.x * turnSpeed * 0.016;
+
+            const forwardVec = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), frog.rotation.y);
+
+            let speed = stats.moveSpeed;
+            if (activeSkillDuration.current > 0 && stats.activeSkill === 'NITRO') speed *= 2.5;
+            if (isJumping.current) speed *= 1.5;
+
+            let currentSpeed = 0;
+            if (!isDragging.current) {
+              currentSpeed = speed * 0.7;
+              if (inputDir.current.y > 0) currentSpeed = speed * 1.2;
+              if (inputDir.current.y < 0) currentSpeed = speed * 0.2;
+            } else {
+              currentSpeed = 0;
+            }
+
+            if (currentSpeed > 0.01) {
+              frog.position.add(forwardVec.clone().multiplyScalar(currentSpeed * 0.016));
+            }
+
+            if (Math.sqrt(frog.position.x**2 + frog.position.z**2) > POND_SIZE) {
+              const a = Math.atan2(frog.position.z, frog.position.x);
+              frog.position.x = Math.cos(a) * POND_SIZE; frog.position.z = Math.sin(a) * POND_SIZE;
+            }
+
+            if (isJumping.current) {
+              verticalVelocity.current -= 0.85;
+              frog.position.y += verticalVelocity.current * 0.016;
+              frog.position.add(forwardVec.clone().multiplyScalar(stats.moveSpeed * 0.012));
+              if (frog.position.y <= 1.5) { 
+                frog.position.y = 1.5; 
+                isJumping.current = false; 
+              }
+            } else {
+              frog.position.y = 1.5 + Math.sin(Date.now() * 0.003) * 0.08;
+            }
+
+            fishRef.current.forEach(f => {
+              f.group.translateZ(0.06); f.tail.rotation.y = Math.sin(Date.now() * 0.01) * 0.5;
+              if (Math.random() < 0.02) f.group.rotateY((Math.random() - 0.5) * 0.5);
+              if (Math.sqrt(f.group.position.x**2 + f.group.position.z**2) > POND_SIZE) f.group.lookAt(0, 1.2, 0);
+            });
+
+            enemiesRef.current.forEach((e, idx) => {
+              const separation = new THREE.Vector3();
+              enemiesRef.current.forEach((other, oIdx) => {
+                if (idx === oIdx) return;
+                const d = e.group.position.distanceTo(other.group.position);
+                if (d < 3.2) {
+                  const push = (3.2 - d) / 3.2;
+                  const diff = e.group.position.clone().sub(other.group.position).normalize();
+                  separation.add(diff.multiplyScalar(push * 3.5));
+                }
+              });
+
+              const chaseDir = frog.position.clone().sub(e.group.position).normalize();
+              const jitter = new THREE.Vector3(Math.sin(Date.now()*0.002 + e.randomOffset)*0.2, 0, Math.cos(Date.now()*0.002 + e.randomOffset)*0.2);
+              const finalMove = chaseDir.add(separation).add(jitter).normalize();
+              
+              e.group.position.add(finalMove.multiplyScalar(0.04 * e.speedMult));
+              e.group.lookAt(frog.position);
+              
+              const bounce = 1.0 + Math.sin(Date.now() * 0.006 + e.randomOffset) * 0.05;
+              e.segments[0].scale.setScalar(bounce);
+
+              if (frog.position.distanceTo(e.group.position) < 1.3 && !isJumping.current && !isInvincible) {
+                setStats(prev => {
+                  const newHp = prev.hp - 0.5;
+                  if (newHp <= 0) { 
+                    soundMgr.current?.playGameOver();
+                    setStatus('GAMEOVER'); 
+                    return { ...prev, hp: 0 }; 
+                  }
+                  return { ...prev, hp: newHp };
+                });
+              }
+            });
+
+            if (cameraRef.current) {
+                const angleRad = THREE.MathUtils.degToRad(cameraAngle);
+                const camTarget = new THREE.Vector3(frog.position.x + Math.sin(angleRad)*14, frog.position.y+9, frog.position.z + Math.cos(angleRad)*14);
+                cameraRef.current.position.lerp(camTarget, 0.08);
+                cameraRef.current.lookAt(frog.position.x, frog.position.y + 0.5, frog.position.z);
+            }
+
+            rendererRef.current?.render(sceneRef.current, cameraRef.current);
+            frameId.current = requestAnimationFrame(animate);
+          }, [status, stats, cameraAngle]);
+
+          useEffect(() => { frameId.current = requestAnimationFrame(animate); return () => cancelAnimationFrame(frameId.current); }, [animate]);
+
+          const onEvolutionSelect = (evo) => {
+            setStats(prev => evo.effect(prev));
+            enemiesRef.current.forEach(e => {
+              e.group.position.copy(getRandomPondPosition(15));
+            });
+            setStatus('PLAYING');
+          };
+
+          return (
+            <div 
+              className="relative w-full h-full overflow-hidden text-white font-bold select-none touch-none"
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp}
+              onPointerLeave={onPointerUp}
+            >
+              <div ref={mountRef} className="absolute inset-0 z-0 pointer-events-none" />
+
+              {status === 'PLAYING' && (
+                <>
+                  <div className="absolute top-4 left-4 right-4 flex flex-col gap-2 pointer-events-none z-10">
+                    <div className="w-full h-6 bg-black/50 rounded-full border-2 border-white/30 overflow-hidden relative shadow-lg">
+                       <div className="h-full bg-gradient-to-r from-blue-600 to-cyan-400 transition-all" style={{ width: `${(stats.xp / stats.maxXp) * 100}%` }} />
+                       <span className="absolute inset-0 flex justify-center items-center text-[10px] uppercase font-black">LV.{stats.level}</span>
+                    </div>
+                    <div className="w-2/3 h-5 bg-black/50 rounded-full border-2 border-white/20 overflow-hidden relative shadow-md">
+                       <div className="h-full bg-gradient-to-r from-red-600 to-orange-500 transition-all" style={{ width: `${(stats.hp / stats.maxHp) * 100}%` }} />
+                       <span className="absolute inset-0 flex justify-center items-center text-[9px]">VITALITY: {Math.ceil(stats.hp)}</span>
+                    </div>
+                  </div>
+
+                  <div className="absolute top-20 left-1/2 -translate-x-1/2 pointer-events-none z-10 opacity-30">
+                    <div className="text-[10px] tracking-[0.5em] uppercase font-black whitespace-nowrap text-center">
+                      Flick to Aim (Frog Stops)<br/>Joystick L/R to Steer
+                    </div>
+                  </div>
+
+                  <div className="absolute bottom-12 left-12 scale-125 origin-bottom-left z-20" onPointerDown={e => e.stopPropagation()}>
+                    <Joystick onMove={(dir) => { inputDir.current = dir; }} />
+                  </div>
+
+                  <div className="absolute bottom-12 right-12 flex flex-col items-end gap-4 z-20">
+                    {stats.activeSkill !== 'NONE' && (
+                      <button 
+                        onPointerDown={handleSkill} 
+                        className={`w-24 h-24 bg-yellow-500/80 rounded-full border-4 border-white shadow-2xl flex items-center justify-center active:scale-90 transition-all text-[10px] relative overflow-hidden ${skillProgress < 1 ? 'opacity-50' : ''}`}
+                      >
+                        <div className="absolute bottom-0 left-0 right-0 bg-black/40" style={{ height: `${(1 - skillProgress) * 100}%` }} />
+                        <span className="relative z-10 text-center leading-tight">{stats.activeSkill === 'INVINCIBLE' ? 'DIVINE\nPROTECT' : 'NITRO\nDASH'}</span>
+                      </button>
+                    )}
+                    <button 
+                      onPointerDown={e => { e.stopPropagation(); handleTongue(); }} 
+                      className="w-32 h-32 bg-pink-500/80 rounded-full border-4 border-white/80 shadow-2xl flex items-center justify-center active:scale-90 text-xl italic tracking-tighter"
+                    >
+                      TONGUE
+                    </button>
+                    <button 
+                      onPointerDown={e => { e.stopPropagation(); if (!isJumping.current) { soundMgr.current?.playJump(); isJumping.current = true; verticalVelocity.current = stats.jumpPower; } }} 
+                      className="w-20 h-20 bg-green-500/80 rounded-full border-2 border-white text-sm"
+                    >
+                      JUMP
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {status === 'START' && (
+                <div className="absolute inset-0 bg-gradient-to-br from-green-950 via-emerald-900 z-50 flex flex-col items-center justify-center p-10 text-center pointer-events-auto">
+                   <h1 className="text-7xl text-transparent bg-clip-text bg-gradient-to-b from-green-300 to-green-600 font-black italic tracking-tighter drop-shadow-2xl mb-12">EVO FROG</h1>
+                   <button onClick={startGame} className="px-20 py-6 bg-green-500 rounded-full text-3xl font-black shadow-xl active:scale-95 transition-all">ENTER POND</button>
+                   <p className="mt-8 text-white/50 text-[10px] tracking-[0.4em] uppercase">Steering Control / Auto-Forward</p>
+                </div>
+              )}
+
+              {status === 'EVOLVING' && (
+                <div className="absolute inset-0 bg-black/80 backdrop-blur-2xl z-50 flex flex-col items-center justify-center p-8 pointer-events-auto">
+                   <h2 className="text-5xl text-yellow-400 font-black italic animate-pulse mb-10">EVOLUTION</h2>
+                   <div className="flex flex-col gap-5 w-full max-w-lg">
+                     {evolutionPool.map(evo => (
+                       <button key={evo.id} onClick={() => onEvolutionSelect(evo)} className="p-8 bg-white/5 border-2 border-white/10 hover:border-green-400 rounded-3xl flex flex-col items-start transition-all text-left">
+                         <span className="text-3xl text-green-300 font-black">{evo.name}</span>
+                         <span className="text-lg text-white/50 mt-1">{evo.description}</span>
+                       </button>
+                     ))}
+                   </div>
+                </div>
+              )}
+
+              {status === 'GAMEOVER' && (
+                <div className="absolute inset-0 bg-red-950/95 flex flex-col items-center justify-center p-8 text-center pointer-events-auto">
+                   <h2 className="text-8xl font-black italic mb-10">WASTED</h2>
+                   <button onClick={resetGame} className="px-16 py-6 bg-white text-red-950 rounded-full text-3xl font-black shadow-2xl active:scale-95">TRY AGAIN</button>
+                </div>
+              )}
+            </div>
+          );
+        };
+
+        // --- Render ---
+        const rootElement = document.getElementById('root');
+        if (rootElement) {
+          const root = ReactDOM.createRoot(rootElement);
+          root.render(
+            <React.StrictMode>
+              <App />
+            </React.StrictMode>
+          );
+        }
+    </script>
+</body>
+</html>
